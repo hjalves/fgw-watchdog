@@ -1,0 +1,31 @@
+[Unit]
+Description=FiberGateway GR241AG internet watchdog (reboots router on sustained outage)
+Documentation=man:systemd.service(5)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/fgw-watchdog/fgw_watchdog.py
+EnvironmentFile=/etc/fgw-watchdog.env
+Restart=always
+RestartSec=10
+
+# Hardening — the daemon only needs outbound TCP, no privileges, no disk writes.
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

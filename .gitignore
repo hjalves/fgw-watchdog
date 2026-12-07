@@ -1,0 +1,4 @@
+# never commit the real environment file (holds router credentials)
+fgw-watchdog.env
+*.log
+__pycache__/
