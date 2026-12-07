@@ -14,8 +14,10 @@ Safeguards:
     (otherwise the command can't be delivered and the fault is elsewhere).
   * After a reboot it sleeps REBOOT_COOLDOWN seconds (router boot time).
   * No more than MAX_REBOOTS within BACKOFF_WINDOW seconds. Once that cap is
-    hit while still offline, it assumes an upstream/ISP outage, stops cycling
-    the router, and just polls slowly until the internet comes back.
+    hit while still offline, it assumes an upstream/ISP outage and stops
+    cycling the router -- except for an occasional retry reboot with an
+    exponentially growing gap (BACKOFF_RETRY, doubling up to
+    BACKOFF_RETRY_MAX), in case the router hung after the ISP recovered.
 
 Everything is stdlib-only. Configuration is read from the environment so the
 systemd unit can override it via EnvironmentFile.
@@ -58,6 +60,8 @@ REBOOT_COOLDOWN  = _env_int("REBOOT_COOLDOWN", 420)   # sleep after a reboot (ro
 MAX_REBOOTS      = _env_int("MAX_REBOOTS", 3)         # max reboots within window...
 BACKOFF_WINDOW   = _env_int("BACKOFF_WINDOW", 3600)   # ...this many seconds
 BACKOFF_INTERVAL = _env_int("BACKOFF_INTERVAL", 300)  # poll interval once capped (ISP outage)
+BACKOFF_RETRY    = _env_int("BACKOFF_RETRY", 3600)    # first retry reboot after backing off...
+BACKOFF_RETRY_MAX = _env_int("BACKOFF_RETRY_MAX", 21600)  # ...doubling up to this gap
 DRY_RUN          = _env("DRY_RUN", "0") == "1"        # log the reboot but don't send it
 
 # ---- logging -------------------------------------------------------------
@@ -176,14 +180,16 @@ def main():
         return 1
 
     log("starting; anchors=%s interval=%ds fail_threshold=%d (~%ds outage) "
-        "cooldown=%ds cap=%d/%ds backoff_poll=%ds dry_run=%s"
+        "cooldown=%ds cap=%d/%ds backoff_poll=%ds backoff_retry=%ds..%ds dry_run=%s"
         % (",".join("%s:%d" % a for a in ANCHORS), CHECK_INTERVAL, FAIL_THRESHOLD,
            FAIL_THRESHOLD * CHECK_INTERVAL, REBOOT_COOLDOWN, MAX_REBOOTS,
-           BACKOFF_WINDOW, BACKOFF_INTERVAL, DRY_RUN))
+           BACKOFF_WINDOW, BACKOFF_INTERVAL, BACKOFF_RETRY, BACKOFF_RETRY_MAX, DRY_RUN))
 
     consecutive_fails = 0
     reboot_times = []        # epoch seconds of recent reboots
     backoff = False          # True while we've given up (presumed ISP outage)
+    retry_delay = BACKOFF_RETRY  # current gap between retry reboots while backed off
+    next_retry = None        # monotonic time of the next retry reboot while backed off
     last_state = None        # for up/down transition logging
 
     while _running:
@@ -197,6 +203,8 @@ def main():
             consecutive_fails = 0
             reboot_times = []
             backoff = False
+            retry_delay = BACKOFF_RETRY
+            next_retry = None
             last_state = True
             _sleep(CHECK_INTERVAL)
             continue
@@ -216,12 +224,30 @@ def main():
         now = time.time()
         reboot_times = [t for t in reboot_times if now - t < BACKOFF_WINDOW]
 
-        if backoff or len(reboot_times) >= MAX_REBOOTS:
-            if not backoff:
-                log("reboot cap reached (%d in %ds) and still offline — assuming upstream/ISP "
-                    "outage; backing off, polling every %ds" % (MAX_REBOOTS, BACKOFF_WINDOW, BACKOFF_INTERVAL))
+        if not backoff and len(reboot_times) >= MAX_REBOOTS:
+            log("reboot cap reached (%d in %ds) and still offline — assuming upstream/ISP "
+                "outage; backing off, polling every %ds, retry reboot in %ds"
+                % (MAX_REBOOTS, BACKOFF_WINDOW, BACKOFF_INTERVAL, retry_delay))
             backoff = True
-            _sleep(BACKOFF_INTERVAL)
+            next_retry = time.monotonic() + retry_delay
+
+        if backoff:
+            if time.monotonic() < next_retry:
+                _sleep(BACKOFF_INTERVAL)
+                continue
+            # Retry time reached: the ISP may be back but the router hung.
+            retry_delay = min(retry_delay * 2, BACKOFF_RETRY_MAX)
+            next_retry = time.monotonic() + retry_delay
+            if not router_reachable():
+                log("backoff retry due but router %s:%d unreachable — skipping; next retry in %ds"
+                    % (ROUTER_HOST, ROUTER_PORT, retry_delay))
+                _sleep(BACKOFF_INTERVAL)
+                continue
+            log("still offline in backoff: retry reboot (next retry in %ds)" % retry_delay)
+            send_reboot()
+            consecutive_fails = 0
+            log("cooling down %ds for router to come back" % REBOOT_COOLDOWN)
+            _sleep(REBOOT_COOLDOWN)
             continue
 
         if not router_reachable():

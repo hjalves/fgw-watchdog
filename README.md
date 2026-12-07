@@ -17,7 +17,9 @@ gateway *is* the router (so it keeps LAN access to the router even while the WAN
 - It then sleeps `REBOOT_COOLDOWN` seconds while the router boots.
 - No more than `MAX_REBOOTS` within `BACKOFF_WINDOW` seconds. Once that cap is hit while
   still offline it assumes an upstream/ISP outage, stops cycling the router, and polls
-  slowly until service returns.
+  slowly. While backed off it still tries one reboot after `BACKOFF_RETRY` seconds,
+  doubling the gap each time up to `BACKOFF_RETRY_MAX`, in case the ISP recovered but
+  the router hung. Everything resets once the internet is back.
 - If the router itself is unreachable (a LAN/host-side fault), it will **not** reboot.
 
 ### Telnet note
@@ -61,7 +63,7 @@ sudo systemctl disable --now fgw-watchdog
 All settings come from the environment (see `fgw-watchdog.env.example`): `ROUTER_HOST`,
 `ROUTER_PORT`, `ROUTER_USER`, `ROUTER_PASS`, `ANCHORS`, `CHECK_INTERVAL`,
 `CONNECT_TIMEOUT`, `FAIL_THRESHOLD`, `REBOOT_COOLDOWN`, `MAX_REBOOTS`, `BACKOFF_WINDOW`,
-`BACKOFF_INTERVAL`, `DRY_RUN`.
+`BACKOFF_INTERVAL`, `BACKOFF_RETRY`, `BACKOFF_RETRY_MAX`, `DRY_RUN`.
 
 Credentials live only in `/etc/fgw-watchdog.env` (mode 600) and are never committed;
 `.gitignore` excludes the real `fgw-watchdog.env`.
